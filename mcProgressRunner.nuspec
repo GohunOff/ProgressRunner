@@ -1,0 +1,35 @@
+<?xml version="1.0"?>
+<package>
+  <metadata>
+	<title>MC.UI.ProgressRunner</title>
+    <id>mcProgressRunner</id>
+    <version>1.0.0.0</version>
+    <authors>Przemysław Załuska</authors>
+	<owners>gohunoff@gmail.com</owners>
+	<projectUrl>https://github.com/GohunOff/ProgressRunner</projectUrl>
+	<repository type="git" url="https://github.com/GohunOff/ProgressRunner" />
+	  <description>
+		  A lightweight WinForms progress dialog for synchronous and asynchronous operations
+		  with progress reporting, cancellation, status messages, spinner support,
+		  exception handling, and completion callbacks.
+	  </description>
+	  <tags>
+		  winforms progress async cancellation progressbar spinner threading
+	  </tags>
+	 
+	  <license type="expression">MIT</license>
+
+	  <readme>README.md</readme>
+
+	  <dependencies>
+		  <group targetFramework=".NETFramework4.8" />
+	  </dependencies>
+	  
+  </metadata>
+	<files>
+		<file src="bin\Release\mcProgressRunner.dll" target="lib\net48" />
+		<file src="bin\Release\mcProgressRunner.xml" target="lib\net48"/>
+		<file src="README.md" target="" />
+		<file src="LICENSE.txt" target="" />
+	</files>
+</package>
