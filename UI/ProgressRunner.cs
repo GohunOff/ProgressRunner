@@ -32,7 +32,9 @@ namespace mc.UI
 
         private readonly T _sender;
 
+        private readonly object _ctsLock = new object();
         private CancellationTokenSource _cts;
+        private CancellationToken _currentToken = CancellationToken.None;
 
         private bool _running;
         //private bool _asyncRunning;
@@ -42,11 +44,6 @@ namespace mc.UI
             Result.notCorrect;
 
         #region Delegates / Events
-        //public Func<T, Progress<T>, CancellationToken, Task<bool>> McAction { get; set; }
-
-        //public event Action<Result, T, Exception> McFinished;
-
-
         public delegate void DelFinish(
             Result result,
             T sender,
@@ -73,28 +70,31 @@ namespace mc.UI
             private set;
         }
         private int _maximum = 100;
+        
+
+        private readonly object _progressLock = new object();
+
         public int McMaximum
         {
             get
             {
-                return _maximum;
+                lock (_progressLock)
+                    return _maximum;
             }
 
             set
             {
                 int maximum = Math.Max(1, value);
-                _maximum = maximum;
 
-                InvokeOnUI(() =>
+                lock (_progressLock)
                 {
-                    progressBar1.Maximum =
-                        _maximum;
-                    if (progressBar1.Value > maximum)
-                    {
-                        progressBar1.Value =
-                            maximum;
-                    }
-                });
+                    _maximum = maximum;
+
+                    if (_value > maximum)
+                        _value = maximum;
+                }
+
+                RequestProgressUpdate();
             }
         }
         /// <summary>
@@ -106,48 +106,65 @@ namespace mc.UI
         /// </remarks>
         public int McValue
         {
-            get => _value;
+            get
+            {
+                lock (_progressLock)
+                    return _value;
+            }
 
             set
             {
-                int newValue = Math.Max(
-                    0,
-                    Math.Min(
-                        McMaximum,
-                        value));
-
-                _value = newValue;
-
-                InvokeOnUI(() =>
+                lock (_progressLock)
                 {
-                    if (progressBar1.IsDisposed)
-                        return;
+                    _value = Math.Max(
+                        0,
+                        Math.Min(_maximum, value));
+                }
 
-                    progressBar1.Value =
-                        Math.Max(
-                            progressBar1.Minimum,
-                            Math.Min(
-                                progressBar1.Maximum,
-                                newValue));
-                });
+                RequestProgressUpdate();
             }
         }
-        public bool McIsCanceling =>
-            _cts?.IsCancellationRequested ?? false;
-        public Result McStage =>
-            _stage;
+
+        /// <summary>
+        /// Advances the current progress value.
+        /// </summary>
+        /// <remarks>
+        /// Can be called from the operation/worker thread.
+        /// </remarks>        
+        public void McStep(int value = 1)
+        {
+            if (value == 0)
+                return;
+
+            lock (_progressLock)
+            {
+                long next = (long)_value + value;
+
+                _value = (int)Math.Max(
+                    0,
+                    Math.Min(_maximum, next));
+            }
+
+            RequestProgressUpdate();
+        }
+
         public int McPercent
         {
             get
             {
-                if (_maximum <= 0)
-                    return 0;
-
-                return (int)(
-                    _value * 100L /
-                    _maximum);
+                lock (_progressLock)
+                {
+                    return (int)(
+                        _value * 100L / _maximum);
+                }
             }
         }
+
+        public bool McIsCanceling =>
+               _currentToken.IsCancellationRequested;
+        public Result McStage =>
+            _stage;
+        
         public string McMsgName
         {
             get
@@ -306,22 +323,10 @@ namespace mc.UI
         {
             VerifyUIThread();
 
-            if (progressBar1.Minimum < progressBar1.Maximum)
-                progressBar1.Value = progressBar1.Minimum;
+            McValue = 0;
         }
-        /// <summary>
-        /// Advances the current progress value.
-        /// </summary>
-        /// <remarks>
-        /// Can be called from the operation/worker thread.
-        /// </remarks>
-        public void McStep(int value = 1)
-        {
-            if (value == 0)
-                return;
+        
 
-            McValue = McValue + value;
-        }
         public void McSetProgress(
              int value,
              string description = null)
@@ -331,6 +336,7 @@ namespace mc.UI
             if (description != null)
                 McMsgDescription = description;
         }
+
         public void McReset()
         {
             VerifyUIThread();
@@ -343,7 +349,11 @@ namespace mc.UI
 
             LastException = null;
             _stage = Result.notCorrect;
-            _value = 0;
+
+            lock (_progressLock)
+            {
+                _value = 0;
+            }
 
             progressBar1.Value =
                 progressBar1.Minimum;
@@ -366,28 +376,32 @@ namespace mc.UI
 
             CancellationTokenSource cts = _cts;
 
-            if (cts == null)
+            if (cts == null || cts.IsCancellationRequested)
                 return;
+
+            btnCancel.Enabled = false;
+            lblDescription.Text = "Anulowanie...";
 
             try
             {
-                if (cts.IsCancellationRequested)
-                    return;
-
-                btnCancel.Enabled = false;
-                lblDescription.Text = "Anulowanie...";
-
                 cts.Cancel();
+            }
+            catch (AggregateException ex)
+            {
+                LastException = ex;
             }
             catch (ObjectDisposedException)
             {
-                // Operacja zakończyła się w tym samym czasie.
             }
         }
+
+
         #endregion
 
         private void Start()
         {
+            VerifyUIThread();
+
             if (_running)
             {
                 throw new InvalidOperationException(
@@ -395,22 +409,97 @@ namespace mc.UI
             }
 
             _running = true;
-
             _finishRaised = false;
 
             LastException = null;
             _stage = Result.notCorrect;
 
-            CancellationTokenSource oldCts = _cts;
-            _cts = null;
+            lock (_ctsLock)
+            {
+                _cts?.Dispose();
 
-            oldCts?.Dispose();
+                _cts = new CancellationTokenSource();
+                _currentToken = _cts.Token;
+            }
 
-            _cts = new CancellationTokenSource();
-
-            _value = 0;
+            lock (_progressLock)
+            {
+                _value = 0;
+            }
 
             PrepareForRun();
+        }
+
+        private int _uiUpdatePending;
+
+        private void RequestProgressUpdate()
+        {
+            if (_closing || IsDisposed || Disposing || !IsHandleCreated)
+                return;
+
+            if (Interlocked.Exchange(
+                ref _uiUpdatePending, 1) != 0)
+                return;
+
+            try
+            {
+                BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        if (IsDisposed || Disposing ||
+                            progressBar1.IsDisposed)
+                            return;
+
+                        int value;
+                        int maximum;
+
+                        lock (_progressLock)
+                        {
+                            value = _value;
+                            maximum = _maximum;
+                        }
+
+                        progressBar1.Maximum = maximum;
+
+                        progressBar1.Value = Math.Max(
+                            progressBar1.Minimum,
+                            Math.Min(maximum, value));
+                    }
+                    finally
+                    {
+                        Interlocked.Exchange(
+                            ref _uiUpdatePending, 0);
+                    }
+
+                    // Ponownie sprawdzamy aktualny stan.
+                    if (!IsDisposed && !Disposing)
+                    {
+                        int value;
+                        int maximum;
+
+                        lock (_progressLock)
+                        {
+                            value = _value;
+                            maximum = _maximum;
+                        }
+
+                        if (progressBar1.Value != value ||
+                            progressBar1.Maximum != maximum)
+                        {
+                            RequestProgressUpdate();
+                        }
+                    }
+                }));
+            }
+            catch (ObjectDisposedException)
+            {
+                Interlocked.Exchange(ref _uiUpdatePending, 0);
+            }
+            catch (InvalidOperationException)
+            {
+                Interlocked.Exchange(ref _uiUpdatePending, 0);
+            }
         }
 
         private void InvokeOnUI(Action action)
@@ -438,39 +527,34 @@ namespace mc.UI
 
         private void Cleanup()
         {
-            CancellationTokenSource cts =
-                _cts;
+            VerifyUIThread();
+
+            CancellationTokenSource cts = _cts;
 
             _cts = null;
 
-            if (cts == null)
-                return;
-
-            try
-            {
-                cts.Dispose();
-            }
-            catch (ObjectDisposedException)
-            {
-            }
+            cts?.Dispose();
         }
+
         private void SafeClose()
         {
-            if (IsDisposed || Disposing)
+            if (IsDisposed || Disposing || _closing)
                 return;
 
             try
             {
                 if (InvokeRequired)
                 {
-                    BeginInvoke(
-                        new Action(
-                            SafeClose));
-
+                    BeginInvoke(new Action(SafeClose));
                     return;
                 }
 
+                _closing = true;
+
                 Close();
+
+                _closing = false;
+                _closeRequested = false;
             }
             catch (ObjectDisposedException)
             {
@@ -524,11 +608,20 @@ namespace mc.UI
         {
             btnCancel.Enabled = true;
 
-            if (McProgressStyle == ProgressStyle.Determinate)
+            int value;
+            int maximum;
+
+            lock (_progressLock)
             {
-                progressBar1.Value =
-                    progressBar1.Minimum;
+                value = _value;
+                maximum = _maximum;
             }
+
+            progressBar1.Maximum = maximum;
+
+            progressBar1.Value = Math.Max(
+                progressBar1.Minimum,
+                Math.Min(maximum, value));
 
             progressSpinner1.Reset();
 
@@ -636,9 +729,9 @@ namespace mc.UI
             {
                 _running = false;
 
-                RaiseFinish();
-
                 Cleanup();
+
+                RaiseFinish();
 
                 SafeClose();
             }
@@ -660,15 +753,18 @@ namespace mc.UI
         {
             McCancel();
         }
+        private bool _closeRequested;
+        private bool _closing;
         protected override void OnFormClosing(
-            FormClosingEventArgs e)
+         FormClosingEventArgs e)
         {
             if (_running)
             {
+                _closeRequested = true;
+
                 McCancel();
 
                 e.Cancel = true;
-
                 return;
             }
 

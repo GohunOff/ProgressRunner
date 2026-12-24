@@ -4,7 +4,7 @@
   <PropertyGroup>
     <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
     <Platform Condition=" '$(Platform)' == '' ">AnyCPU</Platform>
-    <ProjectGuid>{44D7D6C7-5664-42D5-87D0-972740949E47}</ProjectGuid>
+    <ProjectGuid>{9522AF49-CAAD-44A1-BA90-ECACB390D7C0}</ProjectGuid>
     <OutputType>Library</OutputType>
     <AppDesignerFolder>Properties</AppDesignerFolder>
     <RootNamespace>mc</RootNamespace>
